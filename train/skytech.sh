@@ -3,7 +3,7 @@
 # train/*.py and sft/*.jsonl there.  Usage from the repo root on devbase1:
 #   train/skytech.sh python train/train_lora.py --name notes-v0
 #   train/skytech.sh python train/eval_bench.py --name notes-v0 --adapter runs/notes-v0/adapter
-#   DETACH=1 train/skytech.sh <cmd>   # long run as a scheduled task; check with: train/skytech.sh --log
+#   DETACH=1 train/skytech.sh <cmd>   # long run, survives SSH; check with: train/skytech.sh --log
 # SkyTech's SSH shell is PowerShell, so the WSL call goes as -EncodedCommand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,13 +29,13 @@ export HF_HUB_DISABLE_PROGRESS_BARS=1 TOKENIZERS_PARALLELISM=false
 EOF
 scp -q "$RUN" "$HOST:npslm-stage/run.sh"
 if [ "${DETACH:-0}" = 1 ]; then
-  # Long runs: start as a one-shot scheduled task so the run survives the SSH
-  # session; output goes to npslm-stage\run.log (tail it with: train/skytech.sh --log).
-  # The task deletes itself as it starts, so nothing stays scheduled.
-  printf '@echo off\r\nschtasks /Delete /TN npslm-train /F >nul 2>&1\r\nwsl.exe -d %s -- bash /mnt/c/Users/tvonh/npslm-stage/run.sh > %s\\run.log 2>&1\r\necho FINISHED >> %s\\run.log\r\n' \
+  # Long runs: start the job through WMI (Win32_Process.Create) so it lives outside
+  # the SSH session and survives a disconnect, with nothing left scheduled.
+  # Output goes to npslm-stage\run.log (tail it with: train/skytech.sh --log).
+  printf '@echo off\r\nwsl.exe -d %s -- bash /mnt/c/Users/tvonh/npslm-stage/run.sh > %s\\run.log 2>&1\r\necho FINISHED >> %s\\run.log\r\n' \
     "$DISTRO" "$STAGE" "$STAGE" > "$RUN.cmd"
   scp -q "$RUN.cmd" "$HOST:npslm-stage/run.cmd"
-  PS="schtasks /Create /F /TN npslm-train /SC ONCE /ST 23:59 /TR '$STAGE\\run.cmd' | Out-Null; schtasks /Run /TN npslm-train"
+  PS="\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c $STAGE\\run.cmd'}; 'started pid ' + \$r.ProcessId + ' (rc ' + \$r.ReturnValue + ')'"
 else
   PS="wsl.exe -d $DISTRO -- bash /mnt/c/Users/tvonh/npslm-stage/run.sh 2>&1"
 fi
