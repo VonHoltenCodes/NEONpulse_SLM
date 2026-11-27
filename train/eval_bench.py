@@ -5,6 +5,8 @@ Metrics per spot, averaged:
   lead_match  first word of the note matches (usually the advertiser/station)
   token_f1    word-overlap F1 between predicted and true note
   exact       normalized exact match
+  grounded    share of the note's words found in the prompt (transcript, captions,
+              context); reported for the prediction and, as a yardstick, the truth
 Writes runs/<name>/bench_predictions.jsonl and bench_metrics.json.
 """
 
@@ -29,6 +31,38 @@ def token_f1(p, t):
         return 0.0
     pr, rc = common / len(p), common / len(t)
     return 2 * pr * rc / (pr + rc)
+
+
+STOP = {
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "on",
+    "for",
+    "with",
+    "at",
+    "by",
+    "from",
+    "is",
+    "are",
+    "was",
+    "this",
+    "that",
+    "it",
+}
+
+
+def grounded(note, prompt_text):
+    w = [x for x in words(note) if x not in STOP]
+    if not w:
+        return 1.0
+    src = set(words(prompt_text))
+    return sum(x in src for x in w) / len(w)
 
 
 def main():
@@ -91,10 +125,13 @@ def main():
         for r, p in zip(rows, preds):
             t = r["completion"][0]["content"]
             pw, tw = words(p), words(t)
+            src = " ".join(m["content"] for m in r["prompt"][1:])
             s = {
                 "lead_match": float(bool(pw and tw and pw[0] == tw[0])),
                 "token_f1": token_f1(p, t),
                 "exact": float(pw == tw),
+                "grounded": grounded(p, src),
+                "truth_grounded": grounded(t, src),
             }
             for k, v in s.items():
                 m[k] += v

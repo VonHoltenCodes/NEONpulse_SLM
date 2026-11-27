@@ -26,6 +26,7 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--grad-accum", type=int, default=1)
     ap.add_argument("--max-length", type=int, default=1024)
     a = ap.parse_args()
 
@@ -45,6 +46,8 @@ def main():
         output_dir=str(out / "ckpt"),
         num_train_epochs=a.epochs,
         per_device_train_batch_size=a.batch,
+        gradient_accumulation_steps=a.grad_accum,
+        gradient_checkpointing=a.grad_accum > 1,
         learning_rate=a.lr,
         lr_scheduler_type="cosine",
         warmup_steps=0.03,  # transformers 5: a float < 1 is a ratio
@@ -79,6 +82,7 @@ def main():
         "lr": a.lr,
         "rank": a.rank,
         "batch": a.batch,
+        "grad_accum": a.grad_accum,
         "train_loss": res.training_loss,
         "train_seconds": round(secs),
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2),

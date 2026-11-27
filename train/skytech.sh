@@ -15,7 +15,7 @@ if [ "${1:-}" = --log ]; then
   exit
 fi
 ssh "$HOST" "New-Item -ItemType Directory -Force -Path $STAGE | Out-Null"
-scp -q train/*.py sft/train.jsonl sft/bench.jsonl "$HOST:npslm-stage/"
+scp -q train/*.py sft/*.jsonl "$HOST:npslm-stage/"
 CMD="$*"
 RUN=$(mktemp)
 cat > "$RUN" <<EOF
