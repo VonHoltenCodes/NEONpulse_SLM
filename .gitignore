@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 sft/
 runs/
+ocr/frames/
+ocr/key/
