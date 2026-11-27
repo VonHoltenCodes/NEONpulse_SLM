@@ -102,7 +102,10 @@ def main():
         chunk = rows[i : i + a.batch]
         texts = [
             tok.apply_chat_template(
-                r["prompt"], add_generation_prompt=True, tokenize=False
+                r["prompt"],
+                add_generation_prompt=True,
+                tokenize=False,
+                enable_thinking=False,
             )
             for r in chunk
         ]
