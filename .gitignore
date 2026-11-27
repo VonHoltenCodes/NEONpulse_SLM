@@ -1,0 +1,4 @@
+# Generated data: transcript text + archivist notes. Never committed; rebuild with extract_corrections.py
+dataset/
+__pycache__/
+*.pyc
