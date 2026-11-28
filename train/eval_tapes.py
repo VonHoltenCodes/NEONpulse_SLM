@@ -19,6 +19,13 @@ Here the Splicer (break model) slides across every benchmark tape instead:
             ad_recall          share of true non-show time marked non-show
             ad_precision       share of marked non-show time that is non-show
             spot_recall        true commercials with both ends within ±1.5 s
+            false_alarm        minutes per hour of show marked non-show
+          Headline numbers (HEADLINE) come only from tapes that have
+          commercials and whose truth is not just the heuristic's proposal
+          copied over (a copied tape would score the heuristic perfect); spots
+          are pooled over every commercial there, and each number carries a
+          90% bootstrap interval over tapes. Tapes without commercials are
+          reported apart (false alarms), since every spot score is 1.0 on them.
           With --fuse, also score npslm.fuse (Splicer + heuristic + black
           frames). Its weights are chosen leave-one-tape-out: for each tape,
           the setting that scores best on the other tapes is used, so no
@@ -192,6 +199,7 @@ def score_tl(pred, pcuts, truth, tcuts, truth_segs):
     ad_t = sum(x != "show" for x in truth)
     ad_p = sum(x != "show" for x in pred)
     both = sum(p != "show" and t != "show" for p, t in zip(pred, truth))
+    false = sum(p != "show" and t == "show" for p, t in zip(pred, truth))
     edge = n * STEP
 
     def near(t):
@@ -210,49 +218,106 @@ def score_tl(pred, pcuts, truth, tcuts, truth_segs):
         "ad_precision": both / ad_p if ad_p else (1.0 if not ad_t else 0.0),
         "spot_recall": found / len(coms) if coms else 1.0,
         "commercials": len(coms),
+        "spots_found": found,
+        "false_alarm": false * STEP / 60 / (n * STEP / 3600),
     }
 
 
 FUSE_KEYS = ["bf1_1.5", "ad_recall", "ad_precision", "spot_recall"]
 
 
-def fuse_grid():
+def fuse_grid(visual=False):
     from itertools import product
 
     from npslm.fuse import Params
 
     gates = ((None, 0.5), (0.7, 0.5), (0.9, 0.5), (0.7, 0.8), (0.9, 0.8))
+    vws = (0.0, 0.5, 0.8) if visual else (0.0,)
     return [
-        Params(w, th, hc, sn, uw, g)
-        for w, th, hc, sn, (uw, g) in product(
+        Params(w, th, hc, sn, uw, g, vw)
+        for w, th, hc, sn, (uw, g), vw in product(
             (0.0, 0.2, 0.3, 0.4, 0.5, 0.6),
             (0.3, 0.4, 0.5, 0.6),
             (None, 0.0, 31.0, 46.0),
             (0.0, 0.5),
             gates,
+            vws,
         )
     ]
 
 
-def fuse_cv(tapes):
+def copied_truth(final, proposal, share=0.9):
+    """True when the final segmentation is the heuristic's proposal kept as is."""
+
+    def key(segs):
+        return {
+            (round(s["start"], 1), round(s["end"], 1), norm(s["label"]))
+            for s in segs
+            if norm(s["label"]) != "show"
+        }
+
+    f, p = key(final), key(proposal)
+    return bool(f) and len(f & p) >= share * len(f)
+
+
+def headline(rows, who, boots=2000, seed=0):
+    """Averages over scored tapes, spots pooled, with 90% bootstrap intervals."""
+    import random
+
+    def stats(rs):
+        n = sum(r[who]["commercials"] for r in rs)
+        out = {
+            k: sum(r[who][k] for r in rs) / len(rs)
+            for k in ("bf1_1.5", "ad_recall", "ad_precision")
+        }
+        out["spots"] = sum(r[who]["spots_found"] for r in rs) / n if n else 0.0
+        return out
+
+    scored = [r for r in rows if r["scored"]]
+    empty = [r for r in rows if who in r and r[who]["commercials"] == 0]
+    if not scored:
+        return {}
+    point = stats(scored)
+    rng = random.Random(seed)
+    draws = [stats([rng.choice(scored) for _ in scored]) for _ in range(boots)]
+    res = {
+        "tapes": len(scored),
+        "spots_total": sum(r[who]["commercials"] for r in scored),
+    }
+    for k, v in point.items():
+        xs = sorted(d[k] for d in draws)
+        lo, hi = xs[int(0.05 * boots)], xs[int(0.95 * boots) - 1]
+        res[k] = [round(v, 3), round(lo, 3), round(hi, 3)]
+    if empty:
+        res["empty_tapes"] = len(empty)
+        res["empty_false_alarm_min_per_h"] = round(
+            sum(r[who]["false_alarm"] for r in empty) / len(empty), 2
+        )
+    return res
+
+
+def fuse_cv(tapes, skip=(), visual=None):
     """tapes: [(tape, d, windows, truth, tcuts)] -> per-tape fused rows, summary."""
     from npslm.fuse import fuse
 
-    grid = fuse_grid()
+    grid = fuse_grid(bool(visual))
+    visual = visual or {}
     table = {}  # (param index, tape) -> metrics
     for tape, d, wins, truth, tcuts in tapes:
         end = d["final"][-1]["end"]
         hsegs = [(p["start"], p["end"], p["label"]) for p in d["proposal"]]
         blacks = d["scan"].get("black", [])
+        if tape in skip:
+            continue
         for gi, prm in enumerate(grid):
-            segs, _ = fuse(wins, hsegs, blacks, end, prm)
+            segs, _ = fuse(wins, hsegs, blacks, end, prm, visual.get(tape, ()))
             tl, cuts = timeline(segs, end), seg_cuts(segs, end)
             table[gi, tape] = score_tl(tl, cuts, truth, tcuts, d["final"])
 
     def obj(m):
         return sum(m[k] for k in FUSE_KEYS) / len(FUSE_KEYS)
 
-    names = [t[0] for t in tapes]
+    names = [t[0] for t in tapes if t[0] not in skip]
     rows = {}
     for tape in names:
         others = [x for x in names if x != tape]
@@ -319,11 +384,15 @@ def score(a):
         truth, tcuts = timeline(tsegs, end), seg_cuts(tsegs, end)
         heur, hcuts = timeline(hsegs, end), seg_cuts(hsegs, end)
         row = {"tape": tape, "hours": round(end / 3600, 2)}
+        row["truth_is_proposal"] = copied_truth(d["final"], d["proposal"])
         for who, tl, cuts in (("model", pred, pcuts), ("heuristic", heur, hcuts)):
             s = score_tl(tl, cuts, truth, tcuts, d["final"])
             row[who] = {k: round(v, 4) for k, v in s.items()}
             for k in keys:
                 tot[who][k] += s[k]
+        row["scored"] = not row["truth_is_proposal"] and any(
+            s["label"] == "commercial" for s in d["final"]
+        )
         per_tape.append(row)
         fuse_in.append((tape, d, fwins, truth, tcuts))
         m, h = row["model"], row["heuristic"]
@@ -334,16 +403,27 @@ def score(a):
             f"spots {m['spot_recall']:.2f} | heur bf1 {h['bf1_1.5']:.2f} "
             f"rec {h['ad_recall']:.2f} prec {h['ad_precision']:.2f} "
             f"spots {h['spot_recall']:.2f}"
+            + ("  [truth = proposal, not scored]" if row["truth_is_proposal"] else "")
         )
     summary = {
         who: {k: round(v / len(per_tape), 4) for k, v in t.items()}
         for who, t in tot.items()
     }
     summary["tapes"] = len(per_tape)
+    copied = {r["tape"] for r in per_tape if r["truth_is_proposal"]}
     if a.fuse:
-        rows, chosen = fuse_cv(fuse_in)
+        vis = {}
+        if a.visual:
+            with open(a.visual) as fh:
+                for j in map(json.loads, fh):
+                    vis.setdefault(j["tape"], []).append(
+                        (j["start"], j["end"], j["p_commercial"])
+                    )
+        rows, chosen = fuse_cv(fuse_in, skip=copied, visual=vis)
         tot_f = dict.fromkeys(keys, 0.0)
         for row in per_tape:
+            if row["tape"] not in rows:
+                continue
             prm, m = rows[row["tape"]]
             row["fused"] = {k: round(v, 4) for k, v in m.items()}
             row["fused_params"] = prm.__dict__
@@ -355,10 +435,15 @@ def score(a):
                 f"prec {m['ad_precision']:.2f} spots {m['spot_recall']:.2f}  "
                 f"{prm}"
             )
-        summary["fused_loto"] = {
-            k: round(v / len(per_tape), 4) for k, v in tot_f.items()
-        }
+        summary["fused_loto"] = {k: round(v / len(rows), 4) for k, v in tot_f.items()}
         summary["fuse_params_all_tapes"] = chosen.__dict__
+    summary["headline"] = {
+        who: headline(per_tape, who)
+        for who in ("model", "heuristic", "fused")
+        if all(who in r for r in per_tape if r["scored"])
+    }
+    for who, h in summary["headline"].items():
+        print("HEADLINE", who, json.dumps(h))
     out = Path(a.pred).with_name("tapes_metrics.json")
     out.write_text(json.dumps({"summary": summary, "tapes": per_tape}, indent=2))
     print("SUMMARY", json.dumps(summary))
@@ -412,6 +497,10 @@ def main():
     s.add_argument("--windows", default=str(ROOT / "sft/tape_windows.jsonl"))
     s.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
     s.add_argument("--fuse", action="store_true", help="also score the fusion")
+    s.add_argument(
+        "--visual",
+        help="visual check answers (train/visual_check.py read) to add to the vote",
+    )
     a = ap.parse_args()
     build(a) if a.cmd == "build" else score(a)
 
