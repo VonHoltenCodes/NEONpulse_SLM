@@ -19,6 +19,10 @@ Here the Splicer (break model) slides across every benchmark tape instead:
             ad_recall          share of true non-show time marked non-show
             ad_precision       share of marked non-show time that is non-show
             spot_recall        true commercials with both ends within ±1.5 s
+          With --fuse, also score npslm.fuse (Splicer + heuristic + black
+          frames). Its weights are chosen leave-one-tape-out: for each tape,
+          the setting that scores best on the other tapes is used, so no
+          tape is scored with weights tuned on itself.
 """
 
 import argparse
@@ -29,6 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from build_breaks import (
     MAX_PROMPT_CHARS,
     NON_SHOW,
@@ -199,6 +204,56 @@ def score_tl(pred, pcuts, truth, tcuts, truth_segs):
     }
 
 
+FUSE_KEYS = ["bf1_1.5", "ad_recall", "ad_precision", "spot_recall"]
+
+
+def fuse_grid():
+    from itertools import product
+
+    from npslm.fuse import Params
+
+    return [
+        Params(w, th, hc, sn)
+        for w, th, hc, sn in product(
+            (0.0, 0.2, 0.3, 0.4, 0.5, 0.6),
+            (0.3, 0.4, 0.5, 0.6),
+            (None, 0.0, 31.0, 46.0),
+            (0.0, 0.5),
+        )
+    ]
+
+
+def fuse_cv(tapes):
+    """tapes: [(tape, d, windows, truth, tcuts)] -> per-tape fused rows, summary."""
+    from npslm.fuse import fuse
+
+    grid = fuse_grid()
+    table = {}  # (param index, tape) -> metrics
+    for tape, d, wins, truth, tcuts in tapes:
+        end = d["final"][-1]["end"]
+        hsegs = [(p["start"], p["end"], p["label"]) for p in d["proposal"]]
+        blacks = d["scan"].get("black", [])
+        for gi, prm in enumerate(grid):
+            segs, _ = fuse(wins, hsegs, blacks, end, prm)
+            tl, cuts = timeline(segs, end), seg_cuts(segs, end)
+            table[gi, tape] = score_tl(tl, cuts, truth, tcuts, d["final"])
+
+    def obj(m):
+        return sum(m[k] for k in FUSE_KEYS) / len(FUSE_KEYS)
+
+    names = [t[0] for t in tapes]
+    rows = {}
+    for tape in names:
+        others = [x for x in names if x != tape]
+        gi = max(
+            range(len(grid)),
+            key=lambda g: sum(obj(table[g, o]) for o in others),
+        )
+        rows[tape] = (grid[gi], table[gi, tape])
+    g_all = max(range(len(grid)), key=lambda g: sum(obj(table[g, o]) for o in names))
+    return rows, grid[g_all]
+
+
 def score(a):
     paths = {}
     with open(a.tapes) as fh:
@@ -208,7 +263,7 @@ def score(a):
     with open(a.pred) as fh:
         for r in map(json.loads, fh):
             tape, w0 = r["id"].rsplit("|", 1)
-            by_tape.setdefault(tape, []).append((float(w0), r["pred"]))
+            by_tape.setdefault(tape, []).append((float(w0), r["pred"], r.get("conf")))
     win_len = {}
     with open(a.windows) as fh:
         for r in map(json.loads, fh):
@@ -217,18 +272,24 @@ def score(a):
     keys = ["bf1_0.5", "bf1_1.5", "label_acc", "ad_recall", "ad_precision"]
     keys.append("spot_recall")
     tot = {"model": dict.fromkeys(keys, 0.0), "heuristic": dict.fromkeys(keys, 0.0)}
-    per_tape = []
+    per_tape, fuse_in = [], []
     for tape, wins in sorted(by_tape.items()):
         d = tape_inputs(paths[tape])
         end = d["final"][-1]["end"]
         n = int(end / STEP + 1)
         pred, best, owner = ["show"] * n, [1e9] * n, [-1] * n
         parsed = []
-        for k, (w0, text) in enumerate(wins):
+        fwins = []
+        for k, (w0, text, conf) in enumerate(wins):
             w1 = w0 + win_len[f"{tape}|{round(w0, 2)}"]
             mid = (w0 + w1) / 2
             segs = [(w0 + x, w0 + y, lab) for x, y, lab in parse(text)]
             parsed.append((w0, w1, segs))
+            confs = [c.get("label") for c in conf] if conf else []
+            confs += [None] * (len(segs) - len(confs))
+            fwins.append(
+                (w0, w1, [(x, y, lab, c) for (x, y, lab), c in zip(segs, confs)])
+            )
             tl = timeline(segs, end)
             for i in range(int(w0 / STEP), min(n, int(w1 / STEP))):
                 dist = abs(i * STEP - mid)
@@ -251,6 +312,7 @@ def score(a):
             for k in keys:
                 tot[who][k] += s[k]
         per_tape.append(row)
+        fuse_in.append((tape, d, fwins, truth, tcuts))
         m, h = row["model"], row["heuristic"]
         print(
             f"{tape:16} {row['hours']:4.1f}h coms {m['commercials']:3}  "
@@ -265,6 +327,25 @@ def score(a):
         for who, t in tot.items()
     }
     summary["tapes"] = len(per_tape)
+    if a.fuse:
+        rows, chosen = fuse_cv(fuse_in)
+        tot_f = dict.fromkeys(keys, 0.0)
+        for row in per_tape:
+            prm, m = rows[row["tape"]]
+            row["fused"] = {k: round(v, 4) for k, v in m.items()}
+            row["fused_params"] = prm.__dict__
+            for k in keys:
+                tot_f[k] += m[k]
+            print(
+                f"{row['tape']:16} fused bf1 {m['bf1_1.5']:.2f} "
+                f"acc {m['label_acc']:.2f} rec {m['ad_recall']:.2f} "
+                f"prec {m['ad_precision']:.2f} spots {m['spot_recall']:.2f}  "
+                f"{prm}"
+            )
+        summary["fused_loto"] = {
+            k: round(v / len(per_tape), 4) for k, v in tot_f.items()
+        }
+        summary["fuse_params_all_tapes"] = chosen.__dict__
     out = Path(a.pred).with_name("tapes_metrics.json")
     out.write_text(json.dumps({"summary": summary, "tapes": per_tape}, indent=2))
     print("SUMMARY", json.dumps(summary))
@@ -307,6 +388,7 @@ def main():
     s.add_argument("pred", help="runs/<name>/breaks_predictions.jsonl")
     s.add_argument("--windows", default=str(ROOT / "sft/tape_windows.jsonl"))
     s.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
+    s.add_argument("--fuse", action="store_true", help="also score the fusion")
     a = ap.parse_args()
     build(a) if a.cmd == "build" else score(a)
 
