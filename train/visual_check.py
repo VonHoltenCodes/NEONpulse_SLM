@@ -146,7 +146,7 @@ def grab(a):
 
     sheets = OUT / "sheets"
     sheets.mkdir(parents=True, exist_ok=True)
-    with open(OUT / "jobs.jsonl") as fh:
+    with open(a.jobs) as fh:
         jobs = [json.loads(x) for x in fh]
     done = 0
     for j in jobs:
@@ -203,30 +203,39 @@ def read(a):
     )
     model.eval()
     tok = proc.tokenizer
-    com = tok.encode("COMMERCIAL", add_special_tokens=False)[0]
-    prog = tok.encode("PROGRAM", add_special_tokens=False)[0]
-    with open(OUT / "jobs.jsonl") as fh:
+
+    def first(word):
+        return tok.encode(word, add_special_tokens=False)[0]
+
+    with open(a.jobs) as fh:
         jobs = [json.loads(x) for x in fh]
-    msgs = [
-        {
-            "role": "user",
-            "content": [{"type": "image"}, {"type": "text", "text": PROMPT}],
-        }
-    ]
-    text = proc.apply_chat_template(
-        msgs, add_generation_prompt=True, enable_thinking=False
-    )
     with open(OUT / f"{a.name}.jsonl", "w") as out:
         for j in jobs:
+            yes, no = j.get("answers", ["COMMERCIAL", "PROGRAM"])
+            msgs = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image"},
+                        {"type": "text", "text": j.get("prompt", PROMPT)},
+                    ],
+                }
+            ]
+            text = proc.apply_chat_template(
+                msgs, add_generation_prompt=True, enable_thinking=False
+            )
             img = Image.open(OUT / "sheets" / j["sheet"]).convert("RGB")
             enc = proc(text=[text], images=[img], return_tensors="pt").to("cuda")
             with torch.no_grad():
                 logits = model(**enc).logits[0, -1].float()
-            pc, _ = torch.softmax(logits[[com, prog]], 0).tolist()
-            j["p_commercial"] = round(pc, 4)
+            p, _ = torch.softmax(logits[[first(yes), first(no)]], 0).tolist()
+            j["p"] = round(p, 4)
+            if "answers" not in j:
+                j["p_commercial"] = j["p"]
+            j.pop("prompt", None)
             out.write(json.dumps(j) + "\n")
             print(
-                f"{j['n']:4} {j['tape']:16} {j['start']:8.1f} p_com {pc:.3f}",
+                f"{j['n']:4} {j['tape']:16} {j['start']:8.1f} p({yes}) {p:.3f}",
                 flush=True,
             )
 
@@ -241,8 +250,10 @@ def main():
     p.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
     p.add_argument("--margin", type=float, default=0.15)
     p.add_argument("--min-len", type=float, default=3.0)
-    sub.add_parser("grab")
+    g = sub.add_parser("grab")
+    g.add_argument("--jobs", default=str(OUT / "jobs.jsonl"))
     r = sub.add_parser("read")
+    r.add_argument("--jobs", default=str(OUT / "jobs.jsonl"))
     r.add_argument("--model", default="Qwen/Qwen3.5-9B")
     r.add_argument("--name", default="qwen35-9b")
     a = ap.parse_args()
