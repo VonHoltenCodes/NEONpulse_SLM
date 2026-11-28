@@ -4,7 +4,9 @@
 Same frames and instructions as the Claude answer key (claude_key.py), one
 frame per request. Thinking is switched off (Qwen3.5 opens a think block by
 default). The language model is loaded 4-bit; the vision tower stays bf16.
-Writes ocr/local/<name>.jsonl in the key's shape: {id, frames:[{frame, lines}]}.
+Writes ocr/local/<name>.jsonl in the key's shape, {id, frames:[{frame, lines,
+conf}]}, where conf gives per line the lowest token probability (and lowest
+among digit tokens), the trigger for a visual re-check.
 Score it with ocr/score_ocr.py.
 """
 
@@ -22,6 +24,52 @@ PROMPT = (
     "[?] for characters you cannot read and do not guess or complete text that "
     "is not visible. If there is no text, reply NONE."
 )
+
+
+def read_lines(proc, out, n_prompt):
+    """Reply lines plus, per line, how sure the model was of it.
+
+    conf[i] = {"min": lowest token probability on the line, "digits": lowest
+    probability among tokens that contain a digit (None if none)}.
+    """
+    import torch
+
+    ids = out.sequences[0][n_prompt:].tolist()
+    probs = [
+        torch.softmax(lg[0].float(), -1)[t].item() for lg, t in zip(out.logits, ids)
+    ]
+    special = set(proc.tokenizer.all_special_ids)
+    lines, conf = [], []
+    text, ps, dps = "", [], []
+
+    def flush():
+        if text.strip():
+            lines.append(text.strip())
+            conf.append(
+                {
+                    "min": round(min(ps), 4) if ps else None,
+                    "digits": round(min(dps), 4) if dps else None,
+                }
+            )
+
+    for t, p in zip(ids, probs):
+        if t in special:
+            continue
+        piece = proc.tokenizer.decode([t])
+        parts = piece.split("\n")
+        for j, part in enumerate(parts):
+            if j:
+                flush()
+                text, ps, dps = "", [], []
+            if part.strip():
+                text += part
+                ps.append(p)
+                if any(c.isdigit() for c in part):
+                    dps.append(p)
+            else:
+                text += part
+    flush()
+    return lines, conf
 
 
 def main():
@@ -84,15 +132,16 @@ def main():
                 enc = proc(text=[text], images=[img], return_tensors="pt").to("cuda")
                 with torch.no_grad():
                     o = model.generate(
-                        **enc, max_new_tokens=a.max_new_tokens, do_sample=False
+                        **enc,
+                        max_new_tokens=a.max_new_tokens,
+                        do_sample=False,
+                        output_logits=True,
+                        return_dict_in_generate=True,
                     )
-                reply = proc.decode(
-                    o[0][enc["input_ids"].shape[1] :], skip_special_tokens=True
-                ).strip()
-                lines = [x.strip() for x in reply.splitlines() if x.strip()]
+                lines, conf = read_lines(proc, o, enc["input_ids"].shape[1])
                 if lines in (["NONE"], ["None"], ["none"]):
-                    lines = []
-                rec["frames"].append({"frame": k, "lines": lines})
+                    lines, conf = [], []
+                rec["frames"].append({"frame": k, "lines": lines, "conf": conf})
                 n_frames += 1
             out.write(json.dumps(rec) + "\n")
             out.flush()
