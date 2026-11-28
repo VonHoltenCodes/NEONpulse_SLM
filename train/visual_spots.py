@@ -32,6 +32,14 @@ cues    246 blocks, only 11 truly ads (7 of the 22 missed spots covered).
 splits  536 split candidates, 7 real (7 of 18 merged cuts covered): AUC 0.76
         but nothing real above p 0.5 (9 false). Joins: 136 real cuts vs 26
         false, AUC 0.65. Three frames a piece don't tell two 15s apart.
+blocks  (pick-blocks; Trent 11-28: pledge pitches and sponsor lines inside a
+        show are program) 56 black-bounded stretches <= 40 s the vote calls
+        program, 15 truly ads but only 4 distinct items (9 are slices of one
+        TCM promo; plus an AMC Coming Soon card, a WCIU promo, a Turner logo).
+        AUC 0.74, the model is cautious (one ad above 0.5, no program).
+        LOTO turns it on (weight 1.0) everywhere, but the gain is noise: ad
+        recall 0.765 -> 0.768, boundary F1 unchanged. Too few wordless channel
+        items on the 9-tape bench to measure; needs a bigger bench.
 """
 
 import argparse
@@ -39,6 +47,7 @@ import json
 import os
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,6 +142,53 @@ def setup(a):
         return d, end, segs, lay
 
     return E, params, scored, paths, base
+
+
+BLOCK_PROMPT = (
+    "These six frames come from an old VHS recording of broadcast TV, in time "
+    "order, left to right, top row then bottom row. Frames 1 and 6 are a little "
+    "before and after a short stretch that has black frames at both ends; "
+    'frames 2 to 5 are inside it. Words spoken in it, if any:\n"{words}"\n'
+    "Is the stretch a commercial, a promo, a station or network ID, or a bumper "
+    "card (look at the screen: logos, channel names or numbers, 'intermission', "
+    "'we now return', 'coming up', show titles with a date and time, product "
+    "shots, prices), or is it part of the program or movie itself, including "
+    "a pledge-drive pitch or a sponsor line inside the show? Answer with one "
+    "word: COMMERCIAL or PROGRAM."
+)
+
+
+def pick_blocks(a):
+    """Short black-bounded stretches the vote calls program -> block_jobs."""
+    E, params, _, paths, base = setup(a)
+    n = 0
+    with open(OUT / "block_jobs.jsonl", "w") as out:
+        for tape in sorted(params):
+            d, end, segs, _ = base(tape)
+            tl = E.timeline(segs, end)
+            video = str(Path(os.path.realpath(paths[tape])).with_suffix(".mkv"))
+            bl = sorted(d["scan"].get("black", []), key=lambda b: b["start"])
+            k = 0
+            for x, y in pairwise(bl):
+                lo, hi = x["end"], y["start"]
+                if not 3 <= hi - lo <= a.max_len:
+                    continue
+                sl = tl[int(lo / 0.1) : int(hi / 0.1)]
+                if sum(v == "show" for v in sl) < 0.8 * len(sl):
+                    continue
+                inside = [lo + (hi - lo) * f for f in (0.15, 0.38, 0.62, 0.85)]
+                job = {
+                    "n": n, "tape": tape, "kind": "block",
+                    "start": round(lo, 2), "end": round(hi, 2),
+                    "times": [round(t, 2) for t in (max(0.0, lo - 2), *inside, min(end - 0.1, hi + 2))],
+                    "video": video, "sheet": f"b{n:04d}.jpg",
+                    "prompt": BLOCK_PROMPT.format(words=words_in(d["tr"], lo, hi) or "(none)"),
+                }  # fmt: skip
+                out.write(json.dumps(job) + "\n")
+                n += 1
+                k += 1
+            print(f"{tape:16} blocks {k:3}")
+    print(f"{n} block jobs -> {OUT / 'block_jobs.jsonl'}")
 
 
 def pick(a):
@@ -312,7 +368,7 @@ def score(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("pick", "score"):
+    for name in ("pick", "pick-blocks", "score"):
         p = sub.add_parser(name)
         p.add_argument(
             "--pred",
@@ -324,12 +380,14 @@ def main():
         p.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
         if name == "pick":
             p.add_argument("--max-block", type=float, default=330.0)
+        elif name == "pick-blocks":
+            p.add_argument("--max-len", type=float, default=40.0)
         else:
             p.add_argument("--cues", help="read answers for cue_jobs")
             p.add_argument("--splits", help="read answers for split_jobs")
             p.add_argument("--scored-only", action="store_true")
     a = ap.parse_args()
-    {"pick": pick, "score": score}[a.cmd](a)
+    {"pick": pick, "pick-blocks": pick_blocks, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":
