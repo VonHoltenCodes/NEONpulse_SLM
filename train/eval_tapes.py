@@ -2,7 +2,7 @@
 """Whole-tape break test: find the commercials without knowing where they are.
 
 The break benchmark (eval_breaks.py) centres each window on a known break.
-Here the break model slides across every benchmark tape instead:
+Here the Splicer (break model) slides across every benchmark tape instead:
 
   build   overlapping windows (--win s long, --overlap s shared) over the whole
           tape, in the same signal-log format as training; a window whose log

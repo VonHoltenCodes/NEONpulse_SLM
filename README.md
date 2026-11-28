@@ -1,9 +1,23 @@
-# NEONpulse SLM
+# NEONpulse Archivist
 
-An open, purpose-built archivist model for broadcast-tape commercial archiving, trained from the Neon Pulse Archive workflow (commercials only). Work in progress.
+Open models for archiving TV commercials from digitized broadcast tapes, trained from the Neon Pulse
+Archive workflow. Drop in one recording; the Archivist checks it, finds and carves the commercials, and
+catalogs them. Commercials only: it never recites film or TV dialogue. Work in progress. GPLv3.
+
+## The models
+| Model | Job | Built on | Card |
+|---|---|---|---|
+| **NEONpulse-Splicer-1.5B** | Finds the breaks: where each commercial starts and stops | Qwen2.5-1.5B-Instruct | [models/SPLICER.md](models/SPLICER.md) |
+| **NEONpulse-Cataloger-9B** | Writes each commercial's catalog note; reads on-screen text | Qwen3.5-9B | [models/CATALOGER.md](models/CATALOGER.md) |
+
+Both are QLoRA adapters on open-weight base models and run on one consumer GPU. The pipeline around them
+(`npslm/`: intake check, signal layers, captions, transcription) is the NEONpulse Archivist.
+
+New training runs are named after the model: `splicer-<version>` and `cataloger-<version>`. Earlier runs
+kept their old names (`breaks-*` = Splicer, `notes-*` = Cataloger).
 
 ## Training (v0: spot → catalog note)
-`train/` teaches a small instruct model to write the archivist's catalog note for a commercial from its
+`train/` teaches the Cataloger to write the archivist's catalog note for a commercial from its
 length, Whisper transcript and line 21 captions. Training runs on SkyTech's WSL (RTX 5070 Ti 16 GB) in
 `~/neonpulse-slm/.venv` (uv, Python 3.12, torch cu128, transformers/peft/trl/bitsandbytes).
 
