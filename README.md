@@ -38,3 +38,11 @@ train/skytech.sh python train/eval_bench.py --name notes-v0 --adapter runs/notes
 - **Metrics:** `lead_match` (first word = advertiser/station), `token_f1` (word overlap), `exact`.
 - Runs land in `~/neonpulse-slm/runs/<name>/` on SkyTech: adapter, `run.json`, benchmark predictions + metrics.
 - Base model default `Qwen/Qwen2.5-1.5B-Instruct` (Apache-2.0). Mind licenses when swapping: Qwen2.5-3B is not Apache.
+
+## Roadmap
+- **On-screen text layer (OCR) per tape.** Phone numbers, prices, addresses, store names and taglines are
+  often shown but never spoken, and only ~29% of commercial spots have line 21 captions. Sample a few frames
+  per segment, read the text (OCR or a vision model; Qwen3.5 reads images natively) and store it per tape as
+  `tape.grab/onscreen.json` with timings, next to `captions.json` and `transcript.json`. Then feed it to both
+  tasks: catalog notes (real numbers instead of invented ones) and break review (end cards, "back to the show"
+  bumpers). It also lays groundwork for the ad-history research (prices, CGI/visual style).
