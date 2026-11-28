@@ -22,6 +22,16 @@ pick    (devbase1) write visual/cue_jobs.jsonl and visual/split_jobs.jsonl
 score   (devbase1) apply both on top of the vote + unsure-stretch check, with
         weights and thresholds chosen leave-one-tape-out, and print the
         headline as eval_tapes.py does.
+
+2026-11-28 result: NEGATIVE for both; every held-out tape turned them off.
+cues    246 blocks, only 11 truly ads (7 of the 22 missed spots covered).
+        The answers separate somewhat (AUC 0.72), but at p >= 0.5 it is 7 ads
+        to 36 program blocks. Most "false" ones are channel talk the archive
+        files as program: WTTW pledge-drive pitches, sponsor billboards inside
+        a show ("brought to you by Tylenol"), "we'll be right back".
+splits  536 split candidates, 7 real (7 of 18 merged cuts covered): AUC 0.76
+        but nothing real above p 0.5 (9 false). Joins: 136 real cuts vs 26
+        false, AUC 0.65. Three frames a piece don't tell two 15s apart.
 """
 
 import argparse
