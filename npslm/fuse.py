@@ -19,16 +19,23 @@ plus the heuristic's cuts where the heuristic carried a stretch, or inside
 a Splicer spot longer than heur_cuts seconds (likely two spots merged). With snap, every cut moves to the
 middle of a black frame within snap seconds: spots are separated by black.
 
-Result (17 benchmark tapes, weights chosen leave-one-tape-out, 2026-11-27):
-the vote does NOT beat the Splicer alone (boundary F1 0.52-0.58 vs 0.60;
-commercials found 0.79-0.81 vs 0.77). The Splicer already reads the
-heuristic's proposal (PROP lines in its log), so voting it in again counts the
-same evidence twice. The defaults therefore leave the heuristic out
-(heur_weight 0) and the module keeps the Splicer's confidence per moment
-(returned as "splicer"), which IS informative: windows whose lowest line
-confidence is under 0.6 get 75% of tape time right, over 0.95 get 97%.
-Layers worth fusing are ones the Splicer does not see (chroma, on-screen
-text); the better route for those is its event log.
+Results (17 benchmark tapes, settings chosen leave-one-tape-out):
+
+  2026-11-27, Splicer that reads the heuristic's proposal (PROP lines): the
+  vote did NOT help (boundary F1 0.52-0.58 vs 0.60) - the same evidence was
+  counted twice.
+
+  2026-11-28, Splicer that reads raw layers only (splicer-noprop-1.5b): the
+  vote helps. Splicer alone / vote / heuristic alone:
+    boundary F1 (1.5 s)     0.67 / 0.67 / 0.39
+    tape time right         0.94 / 0.95 / 0.93
+    marked time that is ad  0.61 / 0.73 / 0.45
+    commercials found       0.76 / 0.80 / 0.81
+  It rescues the tape the Splicer gets lost on (TVH9A: F1 0.18 -> 0.57,
+  commercials 0.05 -> 0.53). Every held-out tape chose heuristic weight 0.5,
+  threshold 0.6, so those are the defaults. Raising the heuristic's weight
+  where the Splicer is unsure (unsure_weight / gate) scored the same (F1
+  0.67, precision 0.71, commercials 0.81), so it stays off by default.
 """
 
 from dataclasses import dataclass
@@ -42,10 +49,12 @@ NON_SHOW = {"commercial", "tag", "duplicate", "skip", "partial", "hold", "exclud
 
 @dataclass(frozen=True)
 class Params:
-    heur_weight: float = 0.0
-    threshold: float = 0.5
+    heur_weight: float = 0.5
+    threshold: float = 0.6
     heur_cuts: float | None = 31.0
-    snap: float = 0.5
+    snap: float = 0.0
+    unsure_weight: float | None = None  # heuristic weight where the Splicer is unsure
+    gate: float = 0.5  # unsure = certainty |splicer - 0.5| * 2 below this
 
 
 def _idx(t, n):
@@ -116,7 +125,10 @@ def fuse(windows, heuristic, blacks, end, p=None):
     for a, b, lab in heuristic:
         if lab in NON_SHOW:
             heur[_idx(a, n) : _idx(b, n)] = 1.0
-    score = (1 - p.heur_weight) * splicer + p.heur_weight * heur
+    w = np.full(n, p.heur_weight)
+    if p.unsure_weight is not None:
+        w[np.abs(splicer - 0.5) * 2 < p.gate] = p.unsure_weight
+    score = (1 - w) * splicer + w * heur
     ns = score > p.threshold
     model_ns = splicer > 0.5
 

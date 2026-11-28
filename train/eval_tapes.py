@@ -212,13 +212,15 @@ def fuse_grid():
 
     from npslm.fuse import Params
 
+    gates = ((None, 0.5), (0.7, 0.5), (0.9, 0.5), (0.7, 0.8), (0.9, 0.8))
     return [
-        Params(w, th, hc, sn)
-        for w, th, hc, sn in product(
+        Params(w, th, hc, sn, uw, g)
+        for w, th, hc, sn, (uw, g) in product(
             (0.0, 0.2, 0.3, 0.4, 0.5, 0.6),
             (0.3, 0.4, 0.5, 0.6),
             (None, 0.0, 31.0, 46.0),
             (0.0, 0.5),
+            gates,
         )
     ]
 
