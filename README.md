@@ -16,6 +16,45 @@ Both are QLoRA adapters on open-weight base models and run on one consumer GPU. 
 New training runs are named after the model: `splicer-<version>` and `cataloger-<version>`. Earlier runs
 kept their old names (`breaks-*` = Splicer, `notes-*` = Cataloger).
 
+## Where it fits in the archive flow
+The Neon Pulse Archive turns every donated tape into three permanent copies: the DVDs, one YouTube
+video per unique spot, and the full tape on archive.org (complete films and episodes also go to Plex).
+The flow has ten stages, from intake to archive.org. The Archivist automates the machine part of
+stages 2 to 5 for one recording and hands its output to the same tools production uses. It never
+publishes anything.
+
+| Stage | Production | The Archivist |
+|---|---|---|
+| 1 Intake | Trent reports a disc (ID, drive, label notes) | `npslm.intake`: can this file be processed? ok / warn / repair / reject, with the reason |
+| 2 Rip and build | rip, remux to `tape.mkv`, doctor, scan, captions, Whisper, proposal | `doctor`, `ffdetect`, `captions`, `transcribe`, `propose`, `layers` (same layers, same `tape.grab/` files) |
+| 3 Quality fixes | drift > a few s: retime to 29.97 fps; mean < -34 dB: boost to about -30 dB (60 Hz high-pass, limiter), then transcribe again; retime first | `npslm.quality`, run by intake; the fixes come back as ordered repairs |
+| 4 Triage | an agent maps the disc from the picture: breaks, spots, labels, titles, carve ranges, uncertain items | the Splicer finds the breaks; `npslm.fuse` checks its calls against the heuristic; `npslm.rules` applies the clip rules, numbers breaks and spots, and checks titles; the Cataloger writes each spot's note |
+| 5 Clip post | cut rows, ClipMeta, staging, catalog | output is `segments.json` rows (start, end, duration, label, break, spot) that clip post reads unchanged |
+| 6-10 | Plex, archive move, YouTube, filing, archive.org | not the Archivist's job; they stay with the production tools and Trent |
+
+**Labels** are production's: `commercial` (a clip), `tag` (kept in the record, not uploaded), `show`,
+`duplicate` and `skip` (seams, signal loss, music videos). The Splicer decides where spots are; the
+rules decide clip or tag, the same way triage does. Under 9.5 s is a tag, except the first clean copy
+of a station or network ID. A fragment at a seam or the recording's edge is a tag unless it runs
+over 20 s and can be identified. So is an ad made before 1975, or one whose brand can't be identified;
+those two facts come from the Cataloger. `duplicate` is a library decision, so new Splicer runs learn
+`commercial` for it (`--merge-dups`) and the dedupe step decides.
+
+**Measured against the archive's own records:**
+- break numbering matches on 488 of 517 tapes;
+- the length and edge rules get tags right 87% of the time and catch 61% of them (the rest need
+  the Cataloger's facts);
+- 97% of the 8,010 existing titles pass the title check.
+
+**Guardrails, as in production.**
+- Commercials only: never recite or describe film or TV dialogue.
+- Adult material is mapped as a time range only. It is never described, clipped or uploaded.
+- Names go in a note only when they are shown on screen or spoken; a face or voice that is only
+  recognised stays unnamed.
+- Titles are labelled by broadcast year and are at most 100 characters.
+- Nothing goes public without Trent.
+- Heavy jobs run at low priority, never on Starbase1, and not on SkyTech while it is busy.
+
 ## extract_corrections.py
 Read-only over every `*.grab` folder (~/Videos/DVD_Projects + /media/devbase1/ARCHIVE_V0*/tapes,
 deduped by real path). Rebuilds each tape's heuristic proposal exactly (`propose.build_segments`,

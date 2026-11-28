@@ -36,6 +36,10 @@ SYSTEM = (
     "one line per segment, 'start-end label', times in seconds from the window "
     "start. Labels: show, commercial, tag, duplicate, skip."
 )
+# "duplicate" is a library decision (the same spot already clipped), not
+# something a window can show; with merge_dups the Splicer learns "commercial"
+# and the dedupe step decides duplicates, as in the production flow.
+SYSTEM_MERGED = SYSTEM.replace(", duplicate, skip", ", skip")
 MAX_CC = 30
 MAX_CHROMA = 40
 MAX_PROMPT_CHARS = 8000
@@ -144,7 +148,7 @@ def event_log(w0, w1, scan, tr_segs, cues, proposal, chroma=None):
     return "\n".join(e[1] for e in ev)
 
 
-def answer(w0, w1, final):
+def answer(w0, w1, final, merge_dups=False):
     lines = []
     for s in final:
         if s["end"] <= w0 or s["start"] >= w1:
@@ -157,6 +161,8 @@ def answer(w0, w1, final):
         label = s["label"] if s["label"] in NON_SHOW | {"show"} else "show"
         if label in {"partial", "hold", "excluded"}:
             label = "skip"
+        if merge_dups and label == "duplicate":
+            label = "commercial"
         lines.append(f"{rel(a, w0)}-{rel(b, w0)} {label}")
     return "\n".join(lines)
 

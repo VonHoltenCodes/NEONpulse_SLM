@@ -38,6 +38,7 @@ from build_breaks import (
     MAX_PROMPT_CHARS,
     NON_SHOW,
     SYSTEM,
+    SYSTEM_MERGED,
     answer,
     build_segments,
     event_log,
@@ -115,7 +116,7 @@ def build(a):
                         break
                     win -= 30
                     shortened += 1
-                ans = answer(w0, w1, d["final"])
+                ans = answer(w0, w1, d["final"], a.merge_dups)
                 show_only = all(x.endswith(" show") for x in ans.splitlines())
                 if show_only and rng.random() >= a.show_keep:
                     dropped += 1
@@ -126,7 +127,10 @@ def build(a):
                 ex = {
                     "id": f"{t['tape']}|{round(w0, 2)}",
                     "prompt": [
-                        {"role": "system", "content": SYSTEM},
+                        {
+                            "role": "system",
+                            "content": SYSTEM_MERGED if a.merge_dups else SYSTEM,
+                        },
                         {"role": "user", "content": user},
                     ],
                     "completion": [{"role": "assistant", "content": ans}],
@@ -142,9 +146,14 @@ def build(a):
     )
 
 
+MERGE_DUPS = False  # score: count duplicate as commercial (set by --merge-dups)
+
+
 def norm(label):
     if label in {"partial", "hold", "excluded"}:
         return "skip"
+    if MERGE_DUPS and label == "duplicate":
+        return "commercial"
     return label if label in NON_SHOW | {"show"} else "show"
 
 
@@ -257,6 +266,8 @@ def fuse_cv(tapes):
 
 
 def score(a):
+    global MERGE_DUPS
+    MERGE_DUPS = a.merge_dups
     paths = {}
     with open(a.tapes) as fh:
         for t in map(json.loads, fh):
@@ -386,7 +397,17 @@ def main():
         default=None,
         help="folder of <tape>.chroma.json; adds CHROMA/MONO lines",
     )
+    b.add_argument(
+        "--merge-dups",
+        action="store_true",
+        help="answers say commercial for duplicates (the library decides those)",
+    )
     s = sub.add_parser("score")
+    s.add_argument(
+        "--merge-dups",
+        action="store_true",
+        help="score duplicate and commercial as the same label",
+    )
     s.add_argument("pred", help="runs/<name>/breaks_predictions.jsonl")
     s.add_argument("--windows", default=str(ROOT / "sft/tape_windows.jsonl"))
     s.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))

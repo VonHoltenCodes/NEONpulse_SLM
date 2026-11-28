@@ -8,6 +8,10 @@ Runs in seconds, before any real work. The verdict is one of
   reject  it can't be processed; the reason says what file to come back with
 
 The pipeline reads a digitized broadcast recording: video plus its soundtrack.
+Before any layer is made, the master gets the production quality checks
+(quality.py): picture/sound drift and loudness. Either one is a repair, listed
+in the order to apply it (retime first, then boost).
+
 Line 21 captions are the most valuable optional layer and survive only in some
 files (MPEG-2 captures off a DVD recorder; some H.264 files keep them as A53
 side data). A file without them is processed with a warning, not rejected.
@@ -17,6 +21,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from . import quality
 from .doctor import diagnose
 
 MIN_SECONDS = 60
@@ -146,6 +151,10 @@ def check(video):
             v["repairs"].append(p)
         else:
             v["warnings"].append(p)
+
+    q = quality.check(video, dur)
+    v["quality"] = {"drift_s": q["drift"], "mean_db": q["mean_db"]}
+    v["repairs"] += q["fixes"]
 
     num, _, den = (v0.get("avg_frame_rate") or "0/1").partition("/")
     fps = float(num) / float(den or 1) if float(den or 1) else 0.0
