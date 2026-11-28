@@ -36,6 +36,18 @@ Results (17 benchmark tapes, settings chosen leave-one-tape-out):
   threshold 0.6, so those are the defaults. Raising the heuristic's weight
   where the Splicer is unsure (unsure_weight / gate) scored the same (F1
   0.67, precision 0.71, commercials 0.81), so it stays off by default.
+
+  2026-11-28, scorer corrected (TVH9A's truth is the heuristic's proposal, so
+  it is left out; tapes without commercials reported apart). On the 9 tapes
+  that can be scored, the vote without / with the visual check
+  (train/visual_check.py, Qwen3.5-9B on 79 unsure stretches):
+    boundary F1 (1.5 s)        0.675 / 0.681
+    true ad time found         0.70  / 0.77
+    marked time that is ad     0.78  / 0.79
+    commercials found          0.82  / 0.83
+    false alarms, no-ad tapes  0.55  / 0.13 min per hour
+  Every held-out tape chose visual_weight 0.8 (and heuristic weight 0: the
+  picture replaces the heuristic where they overlap).
 """
 
 from dataclasses import dataclass
@@ -55,6 +67,7 @@ class Params:
     snap: float = 0.0
     unsure_weight: float | None = None  # heuristic weight where the Splicer is unsure
     gate: float = 0.5  # unsure = certainty |splicer - 0.5| * 2 below this
+    visual_weight: float = 0.0  # weight of the visual check where it looked
 
 
 def _idx(t, n):
@@ -80,13 +93,15 @@ def _model_len(windows, owner, t):
     return 0.0
 
 
-def fuse(windows, heuristic, blacks, end, p=None):
+def fuse(windows, heuristic, blacks, end, p=None, visual=()):
     """Fused segments [(start, end, label)].
 
     windows    [(w0, w1, [(start, end, label, label_conf), ...]), ...] absolute
                times; label_conf None counts as 1.0
     heuristic  [(start, end, label), ...] the proposal
     blacks     [{"start", "end"}, ...] black frames
+    visual     [(start, end, p_commercial), ...] answers of the visual check
+               (train/visual_check.py) for the stretches it looked at
     """
     p = p or Params()
     n = int(end / STEP) + 1
@@ -129,6 +144,10 @@ def fuse(windows, heuristic, blacks, end, p=None):
     if p.unsure_weight is not None:
         w[np.abs(splicer - 0.5) * 2 < p.gate] = p.unsure_weight
     score = (1 - w) * splicer + w * heur
+    if p.visual_weight:
+        for a, b, pc in visual:
+            sl = slice(_idx(a, n), _idx(b, n))
+            score[sl] = (1 - p.visual_weight) * score[sl] + p.visual_weight * pc
     ns = score > p.threshold
     model_ns = splicer > 0.5
 
