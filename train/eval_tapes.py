@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Whole-tape break test: find the commercials without knowing where they are.
+
+The break benchmark (eval_breaks.py) centres each window on a known break.
+Here the Splicer (break model) slides across every benchmark tape instead:
+
+  build   overlapping windows (--win s long, --overlap s shared) over the whole
+          tape, in the same signal-log format as training; a window whose log
+          is over the training limit is shortened. Writes sft/tape_windows.jsonl
+          (with the true segmentation as completion, so eval_breaks.py can also
+          score each window).
+  (run)   eval_breaks.py --bench sft/tape_windows.jsonl --name <run> on the GPU.
+  score   stitch the window answers into one timeline per tape (each moment is
+          taken from the window whose centre is nearest), then score against
+          the archivist's final segmentation, with the heuristic proposal as
+          the baseline:
+            bf1_0.5 / bf1_1.5  every label change on the tape, ±0.5 / ±1.5 s
+            label_acc          share of tape time with the right label
+            ad_recall          share of true non-show time marked non-show
+            ad_precision       share of marked non-show time that is non-show
+            spot_recall        true commercials with both ends within ±1.5 s
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_breaks import (
+    MAX_PROMPT_CHARS,
+    NON_SHOW,
+    SYSTEM,
+    answer,
+    build_segments,
+    event_log,
+    load,
+)
+from eval_breaks import boundary_f1, parse
+
+ROOT = Path(__file__).resolve().parent.parent
+STEP = 0.1
+
+
+def tape_inputs(path):
+    wd = Path(os.path.realpath(path))
+    final = load(wd / "segments.json")
+    cands = load(wd / "candidates.json")
+    if not final or cands is None:
+        return None
+    final.sort(key=lambda s: s["start"])
+    tr = load(wd / "transcript.json") or {}
+    return {
+        "final": final,
+        "proposal": build_segments(cands, max(s["end"] for s in final)),
+        "scan": load(wd / "scan.json") or {},
+        "tr": tr.get("segments", []) if isinstance(tr, dict) else [],
+        "cues": load(wd / "captions.json") or [],
+    }
+
+
+def prompt_for(w0, w1, d):
+    return f"Window: {w1 - w0:.1f}s\n" + event_log(
+        w0, w1, d["scan"], d["tr"], d["cues"], d["proposal"]
+    )
+
+
+def build(a):
+    import random
+
+    rng = random.Random(a.seed)
+    bench = set(Path(a.bench_tapes).read_text().split())
+    n, shortened, dropped = 0, 0, 0
+    with open(a.tapes) as fh, open(a.out, "w") as out:
+        for t in map(json.loads, fh):
+            if (t["tape"] in bench) != (a.split == "bench"):
+                continue
+            d = tape_inputs(t["path"])
+            if not d:
+                continue
+            end = d["final"][-1]["end"]
+            w0 = rng.uniform(0, a.win - a.overlap) if a.random_offset else 0.0
+            while w0 < end - 1:
+                win = a.win
+                while True:
+                    w1 = min(end, w0 + win)
+                    user = prompt_for(w0, w1, d)
+                    if len(user) <= MAX_PROMPT_CHARS or win <= a.min_win:
+                        break
+                    win -= 30
+                    shortened += 1
+                ans = answer(w0, w1, d["final"])
+                show_only = all(x.endswith(" show") for x in ans.splitlines())
+                if show_only and rng.random() >= a.show_keep:
+                    dropped += 1
+                    if w1 >= end:
+                        break
+                    w0 = w1 - a.overlap
+                    continue
+                ex = {
+                    "id": f"{t['tape']}|{round(w0, 2)}",
+                    "prompt": [
+                        {"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": user},
+                    ],
+                    "completion": [{"role": "assistant", "content": ans}],
+                }
+                out.write(json.dumps(ex) + "\n")
+                n += 1
+                if w1 >= end:
+                    break
+                w0 = w1 - a.overlap
+    print(
+        f"{n} windows -> {a.out} ({shortened} shortenings, "
+        f"{dropped} show-only windows dropped)"
+    )
+
+
+def norm(label):
+    if label in {"partial", "hold", "excluded"}:
+        return "skip"
+    return label if label in NON_SHOW | {"show"} else "show"
+
+
+def timeline(segs, length):
+    """Label per STEP tick; later segments win; show <1 s is ignored."""
+    tl = ["show"] * int(length / STEP + 1)
+    for a, b, lab in segs:
+        if lab == "show":
+            continue
+        for i in range(max(0, int(a / STEP)), min(len(tl), int(b / STEP))):
+            tl[i] = norm(lab)
+    return tl
+
+
+def dedupe(ts, gap=0.3):
+    out = []
+    for t in sorted(ts):
+        if not out or t - out[-1] > gap:
+            out.append(t)
+    return out
+
+
+def seg_cuts(segs, end):
+    """Interior boundaries of every segment (show < 1 s gaps skipped)."""
+    cuts = []
+    for a, b, lab in segs:
+        if lab == "show" and b - a < 1.0:
+            continue
+        cuts += [t for t in (a, b) if 0.5 < t < end - 0.5]
+    return dedupe(cuts)
+
+
+def score_tl(pred, pcuts, truth, tcuts, truth_segs):
+    n = min(len(pred), len(truth))
+    pred, truth = pred[:n], truth[:n]
+    ad_t = sum(x != "show" for x in truth)
+    ad_p = sum(x != "show" for x in pred)
+    both = sum(p != "show" and t != "show" for p, t in zip(pred, truth))
+    edge = n * STEP
+
+    def near(t):
+        return t < 1.5 or t > edge - 1.5 or any(abs(c - t) <= 1.5 for c in pcuts)
+
+    coms = [(s["start"], s["end"]) for s in truth_segs if s["label"] == "commercial"]
+    found = sum(
+        near(a) and near(b) and pred[min(n - 1, int((a + b) / 2 / STEP))] != "show"
+        for a, b in coms
+    )
+    return {
+        "bf1_0.5": boundary_f1(pcuts, tcuts, 0.5),
+        "bf1_1.5": boundary_f1(pcuts, tcuts, 1.5),
+        "label_acc": sum(p == t for p, t in zip(pred, truth)) / n,
+        "ad_recall": both / ad_t if ad_t else 1.0,
+        "ad_precision": both / ad_p if ad_p else (1.0 if not ad_t else 0.0),
+        "spot_recall": found / len(coms) if coms else 1.0,
+        "commercials": len(coms),
+    }
+
+
+def score(a):
+    paths = {}
+    with open(a.tapes) as fh:
+        for t in map(json.loads, fh):
+            paths[t["tape"]] = t["path"]
+    by_tape = {}
+    with open(a.pred) as fh:
+        for r in map(json.loads, fh):
+            tape, w0 = r["id"].rsplit("|", 1)
+            by_tape.setdefault(tape, []).append((float(w0), r["pred"]))
+    win_len = {}
+    with open(a.windows) as fh:
+        for r in map(json.loads, fh):
+            m = re.match(r"Window: ([\d.]+)s", r["prompt"][1]["content"])
+            win_len[r["id"]] = float(m.group(1))
+    keys = ["bf1_0.5", "bf1_1.5", "label_acc", "ad_recall", "ad_precision"]
+    keys.append("spot_recall")
+    tot = {"model": dict.fromkeys(keys, 0.0), "heuristic": dict.fromkeys(keys, 0.0)}
+    per_tape = []
+    for tape, wins in sorted(by_tape.items()):
+        d = tape_inputs(paths[tape])
+        end = d["final"][-1]["end"]
+        n = int(end / STEP + 1)
+        pred, best, owner = ["show"] * n, [1e9] * n, [-1] * n
+        parsed = []
+        for k, (w0, text) in enumerate(wins):
+            w1 = w0 + win_len[f"{tape}|{round(w0, 2)}"]
+            mid = (w0 + w1) / 2
+            segs = [(w0 + x, w0 + y, lab) for x, y, lab in parse(text)]
+            parsed.append((w0, w1, segs))
+            tl = timeline(segs, end)
+            for i in range(int(w0 / STEP), min(n, int(w1 / STEP))):
+                dist = abs(i * STEP - mid)
+                if dist < best[i]:
+                    best[i], pred[i], owner[i] = dist, tl[i], k
+        pcuts = dedupe(
+            t
+            for k, (w0, w1, segs) in enumerate(parsed)
+            for t in seg_cuts(segs, end)
+            if w0 + 0.5 < t < w1 - 0.5 and owner[min(n - 1, int(t / STEP))] == k
+        )
+        tsegs = [(s["start"], s["end"], s["label"]) for s in d["final"]]
+        hsegs = [(p["start"], p["end"], p["label"]) for p in d["proposal"]]
+        truth, tcuts = timeline(tsegs, end), seg_cuts(tsegs, end)
+        heur, hcuts = timeline(hsegs, end), seg_cuts(hsegs, end)
+        row = {"tape": tape, "hours": round(end / 3600, 2)}
+        for who, tl, cuts in (("model", pred, pcuts), ("heuristic", heur, hcuts)):
+            s = score_tl(tl, cuts, truth, tcuts, d["final"])
+            row[who] = {k: round(v, 4) for k, v in s.items()}
+            for k in keys:
+                tot[who][k] += s[k]
+        per_tape.append(row)
+        m, h = row["model"], row["heuristic"]
+        print(
+            f"{tape:16} {row['hours']:4.1f}h coms {m['commercials']:3}  "
+            f"model bf1 {m['bf1_1.5']:.2f} acc {m['label_acc']:.2f} "
+            f"rec {m['ad_recall']:.2f} prec {m['ad_precision']:.2f} "
+            f"spots {m['spot_recall']:.2f} | heur bf1 {h['bf1_1.5']:.2f} "
+            f"rec {h['ad_recall']:.2f} prec {h['ad_precision']:.2f} "
+            f"spots {h['spot_recall']:.2f}"
+        )
+    summary = {
+        who: {k: round(v / len(per_tape), 4) for k, v in t.items()}
+        for who, t in tot.items()
+    }
+    summary["tapes"] = len(per_tape)
+    out = Path(a.pred).with_name("tapes_metrics.json")
+    out.write_text(json.dumps({"summary": summary, "tapes": per_tape}, indent=2))
+    print("SUMMARY", json.dumps(summary))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
+    b.add_argument("--bench-tapes", default=str(ROOT / "train/bench_tapes_breaks.txt"))
+    b.add_argument("--out", default=str(ROOT / "sft/tape_windows.jsonl"))
+    b.add_argument("--win", type=float, default=180.0)
+    b.add_argument("--min-win", type=float, default=60.0)
+    b.add_argument("--overlap", type=float, default=60.0)
+    b.add_argument("--split", choices=["bench", "train"], default="bench")
+    b.add_argument(
+        "--random-offset",
+        action="store_true",
+        help="start each tape's grid at a random point (training)",
+    )
+    b.add_argument(
+        "--show-keep",
+        type=float,
+        default=1.0,
+        help="share of show-only windows to keep (training balance)",
+    )
+    b.add_argument("--seed", type=int, default=0)
+    s = sub.add_parser("score")
+    s.add_argument("pred", help="runs/<name>/breaks_predictions.jsonl")
+    s.add_argument("--windows", default=str(ROOT / "sft/tape_windows.jsonl"))
+    s.add_argument("--tapes", default=str(ROOT / "dataset/tapes.jsonl"))
+    a = ap.parse_args()
+    build(a) if a.cmd == "build" else score(a)
+
+
+if __name__ == "__main__":
+    main()
