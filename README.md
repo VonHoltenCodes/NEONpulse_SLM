@@ -2,6 +2,21 @@
 
 An open, purpose-built archivist model for broadcast-tape commercial archiving, trained from the Neon Pulse Archive workflow (commercials only). Work in progress.
 
+## extract_corrections.py
+Read-only over every `*.grab` folder (~/Videos/DVD_Projects + /media/devbase1/ARCHIVE_V0*/tapes,
+deduped by real path). Rebuilds each tape's heuristic proposal exactly (`propose.build_segments`,
+default params, verified against `breaks.md`), diffs it with the final `segments.json`, and writes
+`dataset/` (segments.jsonl, boundaries.jsonl, tapes.jsonl, report.md). Re-run any time; ~1 min.
+
+`dataset/` holds transcript text: keep it private until a release review.
+
+## Session logs
+Claude Code session logs (the reasoning behind corrections) are mirrored to
+`/media/devbase1/ARCHIVE_V03/claude-sessions/devbase1/` (first copy 2026-11-27; logs before
+2026-09-05 were already gone). Retention set to `cleanupPeriodDays: 36500`. Logs contain
+secrets/personal data: NEVER publish raw; extract archive decisions only.
+Refresh: `rsync -a ~/.claude/projects ~/.claude/history.jsonl ~/.claude/file-history /media/devbase1/ARCHIVE_V03/claude-sessions/devbase1/`
+
 ## Training (v0: spot → catalog note)
 `train/` teaches a small instruct model to write the archivist's catalog note for a commercial from its
 length, Whisper transcript and line 21 captions. Training runs on SkyTech's WSL (RTX 5070 Ti 16 GB) in
