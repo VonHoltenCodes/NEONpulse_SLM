@@ -37,6 +37,7 @@ SYSTEM = (
     "start. Labels: show, commercial, tag, duplicate, skip."
 )
 MAX_CC = 30
+MAX_CHROMA = 40
 MAX_PROMPT_CHARS = 8000
 NON_SHOW = {"commercial", "tag", "duplicate", "skip", "partial", "hold", "excluded"}
 
@@ -89,7 +90,9 @@ def rel(t, w0):
     return f"{t - w0:.1f}"
 
 
-def event_log(w0, w1, scan, tr_segs, cues, proposal):
+def event_log(w0, w1, scan, tr_segs, cues, proposal, chroma=None):
+    """Timed signal lines for [w0, w1). proposal=None leaves out PROP lines;
+    chroma (events from chroma_events) adds CHROMA / MONO lines."""
     ev = []
     blacks = [b for b in scan.get("black", []) if b["end"] > w0 and b["start"] < w1]
     sils = [s for s in scan.get("silence", []) if s["end"] > w0 and s["start"] < w1]
@@ -120,7 +123,20 @@ def event_log(w0, w1, scan, tr_segs, cues, proposal):
         t = max(c["start"], w0)
         ev.append((t, f'CC {rel(t, w0)} "{text}"'))
         n_cc, last = n_cc + 1, text
-    for p in proposal:
+    n_ch = 0
+    for e in chroma or []:
+        if n_ch >= MAX_CHROMA:
+            break
+        if e["type"] == "jump" and w0 <= e["t"] < w1:
+            ev.append(
+                (e["t"], f"CHROMA {rel(e['t'], w0)} {e['from']:.0f}>{e['to']:.0f}")
+            )
+            n_ch += 1
+        elif e["type"] == "mono" and e["end"] > w0 and e["start"] < w1:
+            a, b = max(e["start"], w0), min(e["end"], w1)
+            ev.append((a, f"MONO {rel(a, w0)}-{rel(b, w0)}"))
+            n_ch += 1
+    for p in proposal or []:
         if p["end"] > w0 and p["start"] < w1:
             a, b = max(p["start"], w0), min(p["end"], w1)
             ev.append((a, f"PROP {rel(a, w0)}-{rel(b, w0)} {p['label']}"))

@@ -61,10 +61,24 @@ def tape_inputs(path):
     }
 
 
-def prompt_for(w0, w1, d):
+def prompt_for(w0, w1, d, prop=True):
     return f"Window: {w1 - w0:.1f}s\n" + event_log(
-        w0, w1, d["scan"], d["tr"], d["cues"], d["proposal"]
+        w0,
+        w1,
+        d["scan"],
+        d["tr"],
+        d["cues"],
+        d["proposal"] if prop else None,
+        d.get("chroma"),
     )
+
+
+def chroma_for(tape, layer_dir):
+    """Chroma events for a tape from layers/<tape>.chroma.json (build_chroma.py)."""
+    from npslm.layers import chroma_events
+
+    c = load(Path(layer_dir) / f"{tape}.chroma.json")
+    return chroma_events(c) if c else None
 
 
 def build(a):
@@ -72,7 +86,7 @@ def build(a):
 
     rng = random.Random(a.seed)
     bench = set(Path(a.bench_tapes).read_text().split())
-    n, shortened, dropped = 0, 0, 0
+    n, shortened, dropped, no_chroma = 0, 0, 0, 0
     with open(a.tapes) as fh, open(a.out, "w") as out:
         for t in map(json.loads, fh):
             if (t["tape"] in bench) != (a.split == "bench"):
@@ -80,13 +94,18 @@ def build(a):
             d = tape_inputs(t["path"])
             if not d:
                 continue
+            if a.chroma:
+                d["chroma"] = chroma_for(t["tape"], a.chroma)
+                if d["chroma"] is None:
+                    no_chroma += 1
+                    continue
             end = d["final"][-1]["end"]
             w0 = rng.uniform(0, a.win - a.overlap) if a.random_offset else 0.0
             while w0 < end - 1:
                 win = a.win
                 while True:
                     w1 = min(end, w0 + win)
-                    user = prompt_for(w0, w1, d)
+                    user = prompt_for(w0, w1, d, not a.no_prop)
                     if len(user) <= MAX_PROMPT_CHARS or win <= a.min_win:
                         break
                     win -= 30
@@ -114,7 +133,7 @@ def build(a):
                 w0 = w1 - a.overlap
     print(
         f"{n} windows -> {a.out} ({shortened} shortenings, "
-        f"{dropped} show-only windows dropped)"
+        f"{dropped} show-only windows dropped, {no_chroma} tapes without chroma)"
     )
 
 
@@ -274,6 +293,16 @@ def main():
         help="share of show-only windows to keep (training balance)",
     )
     b.add_argument("--seed", type=int, default=0)
+    b.add_argument(
+        "--no-prop",
+        action="store_true",
+        help="leave the heuristic's proposal (PROP lines) out of the log",
+    )
+    b.add_argument(
+        "--chroma",
+        default=None,
+        help="folder of <tape>.chroma.json; adds CHROMA/MONO lines",
+    )
     s = sub.add_parser("score")
     s.add_argument("pred", help="runs/<name>/breaks_predictions.jsonl")
     s.add_argument("--windows", default=str(ROOT / "sft/tape_windows.jsonl"))
