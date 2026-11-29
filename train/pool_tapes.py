@@ -7,6 +7,12 @@ usable tape is scored by a model that never saw it or its sibling discs; this
 combines those rows (spots pooled, 90% bootstrap) and writes the result.
 
   python3 train/pool_tapes.py runs/tapes-splicer-v2 runs/tapes-fold0 ... --out runs/pooled.json
+
+2026-11-29, bench v2 + 4 folds (324 scored tapes, 6,575 spots, 117 no-ad tapes):
+Splicer alone bf1 0.645 [0.63-0.67], recall 0.74, precision 0.78, spots 0.70,
+no-ad false alarms 1.2 min/h. Heuristic bf1 0.50, recall 0.77, precision 0.66,
+spots 0.59, 2.7 min/h. Vote bf1 0.62, precision 0.80, spots 0.72. Weakest: the
+6-hour EP Grok captures (G029/G030 TCM, G040 WTTW, G033 HBO), MLB All-Star 1996.
 """
 
 import argparse
